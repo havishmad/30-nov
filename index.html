@@ -54,6 +54,12 @@
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
   .empty { text-align:center; color:var(--muted); padding:40px; }
   .foot { font-size:12px; color:var(--muted); text-align:right; }
+  .filter { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:12px 18px; }
+  .filter strong { color:var(--navy); font-size:14px; margin-right:4px; }
+  .chip { background:#fff; color:var(--navy); border:1px solid var(--line); border-radius:999px; padding:6px 14px; font-weight:500; font-size:13px; }
+  .chip.on { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .chip.link { border:0; background:transparent; color:var(--blue); padding:6px 4px; }
+  .filter .hint { font-size:12px; color:var(--muted); margin-left:auto; }
 </style>
 </head>
 <body>
@@ -88,6 +94,14 @@
       <input id="fileInput" type="file" accept=".xlsx,.xls,.csv">
       <button id="uploadBtn" disabled>Replace data</button>
       <span id="uploadStatus" class="status">Pick a file with the 10 standard columns. It replaces all current data.</span>
+    </div>
+
+    <div id="filterCard" class="card filter" hidden>
+      <strong>Region</strong>
+      <span id="regionChips" style="display:contents"></span>
+      <button class="chip link" id="selAll">Select all</button>
+      <button class="chip link" id="selNone">Clear</button>
+      <span class="hint" id="filterHint"></span>
     </div>
 
     <div class="kpis">
@@ -143,6 +157,35 @@ const ROLE_LABEL = { admin:'Admin · full view + upload', all:'Full view', own:'
 
 let profile = null, data = [], charts = {}, channel = null, refreshTimer = null;
 let sortCol = 'order_date', sortDir = 1;
+let selectedRegions = null;   // null = all regions (default)
+
+/* ------------------------- REGION FILTER (user 0 & 1) ------------------------- */
+const allRegions = () => [...new Set(data.map(r => r.region).filter(Boolean))].sort();
+const view = () => (profile?.role === 'own' || !selectedRegions) ? data : data.filter(r => selectedRegions.has(r.region));
+
+function renderFilter() {
+  const show = profile && profile.role !== 'own' && data.length > 0;
+  $('filterCard').hidden = !show;
+  if (!show) return;
+  const regions = allRegions();
+  if (selectedRegions) {                       // drop regions that no longer exist after an upload
+    selectedRegions = new Set([...selectedRegions].filter(r => regions.includes(r)));
+    if (selectedRegions.size === regions.length) selectedRegions = null;
+  }
+  $('regionChips').innerHTML = regions.map(r =>
+    `<button class="chip ${!selectedRegions || selectedRegions.has(r) ? 'on' : ''}" data-r="${esc(r)}">${esc(r)}</button>`).join('');
+  const n = selectedRegions ? selectedRegions.size : regions.length;
+  $('filterHint').textContent = n === regions.length ? 'Showing all regions' : n === 0 ? 'No region selected' : `Showing ${n} of ${regions.length} regions`;
+}
+
+$('regionChips').addEventListener('click', e => {
+  const r = e.target.closest('[data-r]')?.dataset.r; if (r == null) return;
+  if (!selectedRegions) selectedRegions = new Set(allRegions());
+  selectedRegions.has(r) ? selectedRegions.delete(r) : selectedRegions.add(r);
+  render();
+});
+$('selAll').addEventListener('click', () => { selectedRegions = null; render(); });
+$('selNone').addEventListener('click', () => { selectedRegions = new Set(); render(); });
 
 const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
 const fmtCompact = n => n >= 1e7 ? '₹' + (n/1e7).toFixed(2) + ' Cr' : n >= 1e5 ? '₹' + (n/1e5).toFixed(2) + ' L' : inr(n);
@@ -169,7 +212,7 @@ sb.auth.onAuthStateChange((_evt, session) => {
 
 function showLogin() {
   if (channel) { sb.removeChannel(channel); channel = null; }
-  data = []; profile = null;
+  data = []; profile = null; selectedRegions = null;
   $('appView').hidden = true; $('loginView').hidden = false;
 }
 
@@ -224,26 +267,32 @@ function sumBy(rows, key, val = 'revenue') {
 }
 
 function render() {
-  const rev = data.reduce((s, r) => s + Number(r.revenue || 0), 0);
-  const prof = data.reduce((s, r) => s + Number(r.profit || 0), 0);
-  const units = data.reduce((s, r) => s + Number(r.units || 0), 0);
+  renderFilter();
+  const rows = view();
+  if (profile && profile.role !== 'own') {
+    const n = selectedRegions ? selectedRegions.size : allRegions().length;
+    $('tableTitle').textContent = !selectedRegions ? 'Orders · all regions' : `Orders · ${n ? [...selectedRegions].sort().join(', ') : 'no region selected'}`;
+  }
+  const rev = rows.reduce((s, r) => s + Number(r.revenue || 0), 0);
+  const prof = rows.reduce((s, r) => s + Number(r.profit || 0), 0);
+  const units = rows.reduce((s, r) => s + Number(r.units || 0), 0);
   $('kRev').textContent = fmtCompact(rev);
   $('kProf').textContent = fmtCompact(prof);
   $('kMargin').textContent = rev ? (prof / rev * 100).toFixed(1) + '%' : '–';
   $('kUnits').textContent = units.toLocaleString('en-IN');
-  $('kOrders').textContent = data.length.toLocaleString('en-IN');
+  $('kOrders').textContent = rows.length.toLocaleString('en-IN');
 
   // by month
   const months = new Map();
-  data.forEach(r => { const k = String(r.order_date).slice(0, 7); months.set(k, (months.get(k) || 0) + Number(r.revenue || 0)); });
+  rows.forEach(r => { const k = String(r.order_date).slice(0, 7); months.set(k, (months.get(k) || 0) + Number(r.revenue || 0)); });
   const mKeys = [...months.keys()].sort();
   drawChart('cMonth', 'line', mKeys.map(k => new Date(k + '-01').toLocaleString('en', { month: 'short', year: '2-digit' })), mKeys.map(k => months.get(k)));
 
-  const cat = [...sumBy(data, 'category')].sort((a, b) => b[1] - a[1]);
+  const cat = [...sumBy(rows, 'category')].sort((a, b) => b[1] - a[1]);
   drawChart('cCat', 'bar', cat.map(x => x[0]), cat.map(x => x[1]));
 
   const groupKey = profile?.role === 'own' ? 'sales_rep' : 'region';
-  const grp = [...sumBy(data, groupKey)].sort((a, b) => b[1] - a[1]);
+  const grp = [...sumBy(rows, groupKey)].sort((a, b) => b[1] - a[1]);
   drawChart('cRegion', 'bar', grp.map(x => x[0]), grp.map(x => x[1]), true);
 
   renderTable();
@@ -271,7 +320,8 @@ function renderTable() {
   $('thead').innerHTML = '<tr>' + COLS.map(([k, label, t]) =>
     `<th data-k="${k}" class="${t === 'num' || t === 'int' ? 'num' : ''}">${label}${sortCol === k ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
   const q = $('search').value.trim().toLowerCase();
-  let rows = q ? data.filter(r => COLS.some(([k]) => String(r[k] ?? '').toLowerCase().includes(q))) : data.slice();
+  const base = view();
+  let rows = q ? base.filter(r => COLS.some(([k]) => String(r[k] ?? '').toLowerCase().includes(q))) : base.slice();
   const t = COLS.find(c => c[0] === sortCol)[2];
   rows.sort((a, b) => {
     const x = a[sortCol], y = b[sortCol];
@@ -284,7 +334,7 @@ function renderTable() {
     if (t === 'date') return `<td>${v ? new Date(v + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</td>`;
     return `<td>${esc(v)}</td>`;
   }).join('') + '</tr>').join('')
-    : `<tr><td colspan="${COLS.length}" class="empty">${data.length ? 'No matches.' : 'No data yet.' + (profile?.role === 'admin' ? ' Upload an Excel file above.' : '')}</td></tr>`;
+    : `<tr><td colspan="${COLS.length}" class="empty">${base.length ? 'No matches.' : data.length ? 'No region selected.' : 'No data yet.' + (profile?.role === 'admin' ? ' Upload an Excel file above.' : '')}</td></tr>`;
 }
 
 $('thead').addEventListener('click', e => {
