@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sales Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --navy:#1E2761; --blue:#3B5BDB; --bg:#F4F6FB; --card:#fff; --text:#1A1D29; --muted:#6B7280; --line:#E5E7EB; --green:#16A34A; --red:#DC2626; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  [hidden] { display:none !important; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  button { font:inherit; cursor:pointer; border:0; border-radius:8px; padding:9px 16px; background:var(--navy); color:#fff; font-weight:600; }
+  button.ghost { background:transparent; color:var(--navy); border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  input { font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:8px; width:100%; }
+  /* login */
+  .login { max-width:360px; margin:12vh auto; }
+  .login h1 { margin:0 0 4px; font-size:22px; color:var(--navy); }
+  .login p { margin:0 0 18px; color:var(--muted); font-size:14px; }
+  .login label { display:block; font-size:13px; color:var(--muted); margin:12px 0 4px; }
+  .login button { width:100%; margin-top:18px; }
+  .err { color:var(--red); font-size:13px; margin-top:10px; min-height:1em; }
+  /* app */
+  header { background:var(--navy); color:#fff; padding:14px 24px; display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  .badge { background:rgba(255,255,255,.15); padding:4px 10px; border-radius:999px; font-size:12px; }
+  .live { display:flex; align-items:center; gap:6px; font-size:12px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#9CA3AF; }
+  .dot.on { background:#4ADE80; box-shadow:0 0 0 3px rgba(74,222,128,.25); }
+  header button.ghost { color:#fff; border-color:rgba(255,255,255,.3); padding:6px 12px; }
+  main { max-width:1200px; margin:0 auto; padding:20px 24px 40px; display:grid; gap:16px; }
+  .upload { display:flex; align-items:center; gap:12px; flex-wrap:wrap; border-left:4px solid var(--blue); }
+  .upload strong { color:var(--navy); }
+  .upload input[type=file] { width:auto; border:0; padding:0; }
+  .status { font-size:13px; color:var(--muted); }
+  .status.ok { color:var(--green); } .status.bad { color:var(--red); }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:16px; }
+  .kpi .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .kpi .value { font-size:26px; font-weight:700; color:var(--navy); margin-top:6px; font-variant-numeric:tabular-nums; }
+  .charts { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; }
+  .charts h3, .tablecard h3 { margin:0 0 12px; font-size:14px; color:var(--navy); }
+  .chartbox { position:relative; height:260px; }
+  .tablehead { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; flex-wrap:wrap; }
+  .tablehead h3 { margin:0; }
+  .tablehead input { max-width:260px; }
+  .tablewrap { overflow:auto; max-height:480px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { position:sticky; top:0; background:#F9FAFB; cursor:pointer; user-select:none; color:var(--muted); font-weight:600; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .empty { text-align:center; color:var(--muted); padding:40px; }
+  .foot { font-size:12px; color:var(--muted); text-align:right; }
+</style>
+</head>
+<body>
+
+<!-- ============ LOGIN ============ -->
+<div id="loginView" class="card login" hidden>
+  <h1>Sales Dashboard</h1>
+  <p>Sign in to see your data.</p>
+  <form id="loginForm">
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <button id="loginBtn" type="submit">Sign in</button>
+    <div id="loginErr" class="err"></div>
+  </form>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="appView" hidden>
+  <header>
+    <h1>Sales Dashboard</h1>
+    <span class="live"><span id="liveDot" class="dot"></span><span id="liveTxt">Connecting…</span></span>
+    <span id="roleBadge" class="badge"></span>
+    <span id="userEmail" class="badge"></span>
+    <button id="logoutBtn" class="ghost">Sign out</button>
+  </header>
+
+  <main>
+    <div id="uploadCard" class="card upload" hidden>
+      <strong>Upload Excel</strong>
+      <input id="fileInput" type="file" accept=".xlsx,.xls,.csv">
+      <button id="uploadBtn" disabled>Replace data</button>
+      <span id="uploadStatus" class="status">Pick a file with the 10 standard columns. It replaces all current data.</span>
+    </div>
+
+    <div class="kpis">
+      <div class="card kpi"><div class="label">Revenue</div><div class="value" id="kRev">–</div></div>
+      <div class="card kpi"><div class="label">Profit</div><div class="value" id="kProf">–</div></div>
+      <div class="card kpi"><div class="label">Margin</div><div class="value" id="kMargin">–</div></div>
+      <div class="card kpi"><div class="label">Units</div><div class="value" id="kUnits">–</div></div>
+      <div class="card kpi"><div class="label">Orders</div><div class="value" id="kOrders">–</div></div>
+    </div>
+
+    <div class="charts">
+      <div class="card"><h3>Revenue by month</h3><div class="chartbox"><canvas id="cMonth"></canvas></div></div>
+      <div class="card"><h3>Revenue by category</h3><div class="chartbox"><canvas id="cCat"></canvas></div></div>
+      <div class="card" id="regionCard"><h3 id="regionTitle">Revenue by region</h3><div class="chartbox"><canvas id="cRegion"></canvas></div></div>
+    </div>
+
+    <div class="card tablecard">
+      <div class="tablehead">
+        <h3 id="tableTitle">Orders</h3>
+        <input id="search" type="search" placeholder="Search any column…">
+      </div>
+      <div class="tablewrap"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+    </div>
+    <div class="foot" id="lastUpdated"></div>
+  </main>
+</div>
+
+<script>
+/* =====================================================================
+   1. PASTE YOUR SUPABASE DETAILS HERE (Project Settings > API)
+   ===================================================================== */
+const SUPABASE_URL      = 'https://vcwgztnkgeficfawrtrk.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_vuGBdZY4Q9eG0Pi_7BoWJg_nw8hn_N6';
+
+/* ===================================================================== */
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+
+// DB column, Excel header, type
+const COLS = [
+  ['order_id',   'Order ID',   'text'],
+  ['order_date', 'Order Date', 'date'],
+  ['region',     'Region',     'text'],
+  ['sales_rep',  'Sales Rep',  'text'],
+  ['product',    'Product',    'text'],
+  ['category',   'Category',   'text'],
+  ['units',      'Units',      'int'],
+  ['unit_price', 'Unit Price', 'num'],
+  ['revenue',    'Revenue',    'num'],
+  ['profit',     'Profit',     'num'],
+];
+const ROLE_LABEL = { admin:'Admin · full view + upload', all:'Full view', own:'' };
+
+let profile = null, data = [], charts = {}, channel = null, refreshTimer = null;
+let sortCol = 'order_date', sortDir = 1;
+
+const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
+const fmtCompact = n => n >= 1e7 ? '₹' + (n/1e7).toFixed(2) + ' Cr' : n >= 1e5 ? '₹' + (n/1e5).toFixed(2) + ' L' : inr(n);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ------------------------- AUTH ------------------------- */
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('loginErr').textContent = ''; $('loginBtn').disabled = true;
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value.trim(), password: $('password').value });
+  $('loginBtn').disabled = false;
+  if (error) $('loginErr').textContent = error.message;
+});
+$('logoutBtn').addEventListener('click', () => sb.auth.signOut());
+
+let currentUserId;   // undefined until the first auth event
+sb.auth.onAuthStateChange((_evt, session) => {
+  const uid = session?.user?.id || null;
+  if (uid === currentUserId) return;        // ignore token refreshes
+  currentUserId = uid;
+  // defer so we don't call Supabase inside the auth callback
+  setTimeout(() => uid ? startApp(session.user) : showLogin(), 0);
+});
+
+function showLogin() {
+  if (channel) { sb.removeChannel(channel); channel = null; }
+  data = []; profile = null;
+  $('appView').hidden = true; $('loginView').hidden = false;
+}
+
+async function startApp(user) {
+  $('loginView').hidden = true; $('appView').hidden = false;
+  $('userEmail').textContent = user.email;
+
+  const { data: p, error } = await sb.from('profiles').select('role, region').maybeSingle();
+  if (error || !p) {
+    $('roleBadge').textContent = 'No access';
+    $('tbody').innerHTML = `<tr><td class="empty">This account isn't set up yet. Ask the admin to add <b>${esc(user.email)}</b> to the profiles table.</td></tr>`;
+    return;
+  }
+  profile = p;
+  $('roleBadge').textContent = p.role === 'own' ? `${p.region} only` : ROLE_LABEL[p.role];
+  $('uploadCard').hidden = p.role !== 'admin';
+  $('regionTitle').textContent = p.role === 'own' ? 'Revenue by sales rep' : 'Revenue by region';
+  $('tableTitle').textContent = p.role === 'own' ? `Orders · ${p.region}` : 'Orders · all regions';
+
+  await loadData();
+  subscribe();
+}
+
+/* ------------------------- DATA ------------------------- */
+async function loadData() {
+  const { data: rows, error } = await sb.from('sales').select('*').order('order_date', { ascending: true });
+  if (error) { console.error(error); return; }
+  data = rows || [];
+  render();
+  $('lastUpdated').textContent = 'Last refreshed ' + new Date().toLocaleTimeString();
+}
+
+function subscribe() {
+  if (channel) sb.removeChannel(channel);
+  channel = sb.channel('sales-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => {
+      clearTimeout(refreshTimer);                 // an upload fires many events: refresh once
+      refreshTimer = setTimeout(loadData, 600);
+    })
+    .subscribe(status => {
+      const on = status === 'SUBSCRIBED';
+      $('liveDot').classList.toggle('on', on);
+      $('liveTxt').textContent = on ? 'Live' : 'Reconnecting…';
+    });
+}
+
+/* ------------------------- RENDER ------------------------- */
+function sumBy(rows, key, val = 'revenue') {
+  const m = new Map();
+  rows.forEach(r => m.set(r[key], (m.get(r[key]) || 0) + Number(r[val] || 0)));
+  return m;
+}
+
+function render() {
+  const rev = data.reduce((s, r) => s + Number(r.revenue || 0), 0);
+  const prof = data.reduce((s, r) => s + Number(r.profit || 0), 0);
+  const units = data.reduce((s, r) => s + Number(r.units || 0), 0);
+  $('kRev').textContent = fmtCompact(rev);
+  $('kProf').textContent = fmtCompact(prof);
+  $('kMargin').textContent = rev ? (prof / rev * 100).toFixed(1) + '%' : '–';
+  $('kUnits').textContent = units.toLocaleString('en-IN');
+  $('kOrders').textContent = data.length.toLocaleString('en-IN');
+
+  // by month
+  const months = new Map();
+  data.forEach(r => { const k = String(r.order_date).slice(0, 7); months.set(k, (months.get(k) || 0) + Number(r.revenue || 0)); });
+  const mKeys = [...months.keys()].sort();
+  drawChart('cMonth', 'line', mKeys.map(k => new Date(k + '-01').toLocaleString('en', { month: 'short', year: '2-digit' })), mKeys.map(k => months.get(k)));
+
+  const cat = [...sumBy(data, 'category')].sort((a, b) => b[1] - a[1]);
+  drawChart('cCat', 'bar', cat.map(x => x[0]), cat.map(x => x[1]));
+
+  const groupKey = profile?.role === 'own' ? 'sales_rep' : 'region';
+  const grp = [...sumBy(data, groupKey)].sort((a, b) => b[1] - a[1]);
+  drawChart('cRegion', 'bar', grp.map(x => x[0]), grp.map(x => x[1]), true);
+
+  renderTable();
+}
+
+function drawChart(id, type, labels, values, horizontal = false) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart($(id), {
+    type,
+    data: { labels, datasets: [{ data: values,
+      backgroundColor: type === 'line' ? 'rgba(59,91,219,.12)' : '#3B5BDB',
+      borderColor: '#3B5BDB', borderWidth: 2, fill: type === 'line', tension: .3, borderRadius: 4, pointRadius: 3 }] },
+    options: {
+      indexAxis: horizontal ? 'y' : 'x', maintainAspectRatio: false, animation: { duration: 300 },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => inr(c.parsed[horizontal ? 'x' : 'y']) } } },
+      scales: {
+        [horizontal ? 'x' : 'y']: { beginAtZero: true, grid: { color: '#EEF0F4' }, ticks: { callback: v => fmtCompact(v) } },
+        [horizontal ? 'y' : 'x']: { grid: { display: false } }
+      }
+    }
+  });
+}
+
+function renderTable() {
+  $('thead').innerHTML = '<tr>' + COLS.map(([k, label, t]) =>
+    `<th data-k="${k}" class="${t === 'num' || t === 'int' ? 'num' : ''}">${label}${sortCol === k ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
+  const q = $('search').value.trim().toLowerCase();
+  let rows = q ? data.filter(r => COLS.some(([k]) => String(r[k] ?? '').toLowerCase().includes(q))) : data.slice();
+  const t = COLS.find(c => c[0] === sortCol)[2];
+  rows.sort((a, b) => {
+    const x = a[sortCol], y = b[sortCol];
+    return (t === 'num' || t === 'int' ? Number(x) - Number(y) : String(x).localeCompare(String(y))) * sortDir;
+  });
+  $('tbody').innerHTML = rows.length ? rows.map(r => '<tr>' + COLS.map(([k, , t]) => {
+    const v = r[k];
+    if (t === 'num') return `<td class="num">${inr(v)}</td>`;
+    if (t === 'int') return `<td class="num">${Number(v).toLocaleString('en-IN')}</td>`;
+    if (t === 'date') return `<td>${v ? new Date(v + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : ''}</td>`;
+    return `<td>${esc(v)}</td>`;
+  }).join('') + '</tr>').join('')
+    : `<tr><td colspan="${COLS.length}" class="empty">${data.length ? 'No matches.' : 'No data yet.' + (profile?.role === 'admin' ? ' Upload an Excel file above.' : '')}</td></tr>`;
+}
+
+$('thead').addEventListener('click', e => {
+  const k = e.target.closest('th')?.dataset.k; if (!k) return;
+  sortDir = sortCol === k ? -sortDir : 1; sortCol = k; renderTable();
+});
+$('search').addEventListener('input', renderTable);
+
+/* ------------------------- UPLOAD (admin) ------------------------- */
+const norm = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function setStatus(msg, cls = '') { $('uploadStatus').textContent = msg; $('uploadStatus').className = 'status ' + cls; }
+
+$('fileInput').addEventListener('change', () => { $('uploadBtn').disabled = !$('fileInput').files.length; setStatus('Ready to upload ' + ($('fileInput').files[0]?.name || '')); });
+
+function toISODate(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10); // Excel serial
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);       // dd/mm/yyyy
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  const d = new Date(s);
+  return isNaN(d) ? undefined : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+const toNum = v => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[₹,\s]/g, '')); return isNaN(n) ? undefined : n; };
+
+async function parseFile(file) {
+  const wb = XLSX.read(await file.arrayBuffer());
+  const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+  if (raw.length < 2) throw new Error('The sheet is empty.');
+  const headers = raw[0].map(norm);
+  const idx = {};
+  const missing = [];
+  COLS.forEach(([k, label]) => {
+    const i = headers.indexOf(norm(label)); const j = headers.indexOf(norm(k));
+    const pos = i >= 0 ? i : j;
+    if (pos < 0) missing.push(label); else idx[k] = pos;
+  });
+  if (missing.length) throw new Error('Missing column(s): ' + missing.join(', '));
+
+  const out = [], errors = [];
+  raw.slice(1).forEach((r, n) => {
+    if (r.every(c => c == null || c === '')) return;  // skip blank rows
+    const row = {};
+    COLS.forEach(([k, label, t]) => {
+      const v = r[idx[k]];
+      if (t === 'date') row[k] = toISODate(v);
+      else if (t === 'num') row[k] = toNum(v);
+      else if (t === 'int') { const x = toNum(v); row[k] = x === undefined ? undefined : x == null ? null : Math.round(x); }
+      else row[k] = v == null ? null : String(v).trim();
+      if (row[k] === undefined) errors.push(`Row ${n + 2}: bad ${label} "${v}"`);
+    });
+    out.push(row);
+  });
+  if (errors.length) throw new Error(errors.slice(0, 3).join('; ') + (errors.length > 3 ? ` (+${errors.length - 3} more)` : ''));
+  if (!out.length) throw new Error('No data rows found.');
+  if (out.length > 5000) throw new Error('Too many rows (max 5,000).');
+  return out;
+}
+
+$('uploadBtn').addEventListener('click', async () => {
+  const file = $('fileInput').files[0]; if (!file) return;
+  $('uploadBtn').disabled = true; setStatus('Reading file…');
+  try {
+    const rows = await parseFile(file);
+    setStatus(`Uploading ${rows.length} rows…`);
+    const { data: n, error } = await sb.rpc('replace_sales', { rows });
+    if (error) throw new Error(error.message);
+    setStatus(`✓ ${n} rows uploaded. Everyone's dashboard is updating.`, 'ok');
+    $('fileInput').value = '';
+    loadData();
+  } catch (err) {
+    setStatus('✗ ' + err.message, 'bad');
+    $('uploadBtn').disabled = false;
+  }
+});
+
+/* ------------------------- START ------------------------- */
+if (SUPABASE_URL.includes('YOUR-PROJECT')) {
+  document.body.innerHTML = '<div class="card login"><h1>Almost there</h1><p>Open index.html and paste your Supabase URL and anon key at the top of the script (see SETUP.md).</p></div>';
+}
+</script>
+</body>
+</html>
